@@ -1,0 +1,154 @@
+app "omaencrypt" {
+  // Encrypt text with age (age-encryption.org) to a public key kept in an address book on the phone,
+  // then copy the armored output. The keys stay in the launcher's own persist store; no file, no token.
+  meta { owl: 29; description: "Encrypt text with age to a saved public key and copy the armored ciphertext"; version: "1.0"; license: "MIT"; category: "security" }
+
+  requires { pacman: ["age"] }
+
+  icon: """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+    <rect width="256" height="256" rx="56" fill="#1B1F2B"/>
+    <path d="M84 134V104a44 44 0 0 1 88 0v30" fill="none" stroke="#E0AF68" stroke-width="26" stroke-linecap="round"/>
+    <rect x="60" y="122" width="136" height="94" rx="22" fill="#B9873C"/>
+    <rect x="60" y="114" width="136" height="94" rx="22" fill="#E0AF68"/>
+    <rect x="76" y="126" width="104" height="16" rx="8" fill="#F5CB84"/>
+    <circle cx="128" cy="158" r="13" fill="#1B1F2B"/>
+    <rect x="122" y="162" width="12" height="30" rx="6" fill="#1B1F2B"/>
+  </svg>"""
+
+  // The address book: [{name, key}], kept by the launcher across restarts.
+  state book = [] persist
+  // The recipient, kept as the key itself so a renamed entry still encrypts.
+  state to = "" persist
+  state plain = ""
+  state out = ""
+  state msg = ""
+  state adding = false
+  state newName = ""
+  state newKey = ""
+  // Whether this session has run age yet, so an old message isn't shown when the app is opened.
+  state tried = false
+
+  // age writes an armored block when it works, and an error line when it doesn't.
+  let bad = out != "" && !startsWith(out, "-----BEGIN AGE ENCRYPTED FILE-----")
+
+  // What age said about the last run, kept OUT of the ciphertext: its stderr goes to this file,
+  // never into the armored block (mixing them corrupts the armor and it can't be decrypted).
+  // An ssh or old X25519 recipient makes age warn that it isn't quantum-safe; a failure says why.
+  source warn = file("~/.cache/omaencrypt.err")
+  let note = trim(replace(warn, "age: warning: ", ""))
+
+  Column {
+    gap: 12
+    padding: [12, 0]
+    scroll: true
+
+    Row {
+      Text { text: "recipients"; style: label; weight: 1 }
+      Text { text: adding ? "cancel" : "+ add"; color: accent; style: small; onTap: { adding = !adding; msg = "" } }
+    }
+
+    if len(book) == 0 && !adding {
+      Text { text: "No keys yet: add an age or ssh public key below, then pick it to encrypt to."; style: small; color: muted }
+    }
+
+    for e, i in book {
+      Column {
+        gap: 3
+        padding: [10, 8]
+        radius: 8 * corners
+        background: to == e.key ? alpha(accent, 0.16) : alpha(surface, 0.55)
+        border: to == e.key ? 1 : 0
+        borderColor: accent
+        onTap: { to = e.key; msg = "" }
+        Row {
+          Text { text: e.name; weight: 1; color: to == e.key ? accent : foreground }
+          Text { text: "✕"; style: small; color: muted; onTap: { book = remove(book, i); if to == e.key { to = "" } } }
+        }
+        Text { text: "${sub(e.key, 0, 20)}…"; font: mono; style: small; color: muted }
+      }
+    }
+
+    if adding {
+      Input { text: newName; placeholder: "name, e.g. laptop"; onChange: newName = value }
+      Input { text: newKey; placeholder: "age1… or ssh-ed25519 AAAA…"; font: mono; fontSize: 13; onChange: newKey = value }
+      Button { text: "add to address book"; onTap: {
+        let k = trim(replace(replace(newKey, "\n", " "), "\t", " "))
+        if k == "" {
+          msg = "paste a public key first"
+        } else if !(startsWith(k, "age1") || startsWith(k, "ssh-") || startsWith(k, "sk-ssh-")) {
+          msg = "that doesn't look like an age or ssh public key"
+        } else if any(book, e => e.key == k) {
+          msg = "that key is already in the book"
+        } else {
+          let name = trim(newName) == "" ? "key ${len(book) + 1}" : trim(newName)
+          book = book + [{name: name, key: k}]
+          to = k
+          newName = ""
+          newKey = ""
+          adding = false
+          msg = ""
+        }
+      } }
+    }
+
+    Text { text: "text"; style: label }
+    Input {
+      text: plain
+      placeholder: "text to encrypt…"
+      font: mono
+      fontSize: 13
+      lines: 5
+      onChange: plain = value
+    }
+
+    Row {
+      gap: 12
+      Button { text: "encrypt"; onTap: {
+        if trim(plain) == "" {
+          msg = "nothing to encrypt yet"
+        } else if to == "" {
+          msg = "pick a recipient above"
+        } else {
+          msg = ""
+          tried = true
+          out = run("mkdir -p ~/.cache; printf '%s' ${sh(plain)} | age -a -r ${sh(to)} 2>~/.cache/omaencrypt.err")
+        }
+      } }
+      if plain != "" || out != "" {
+        Text { text: "clear"; style: small; color: muted; onTap: { plain = ""; out = ""; msg = ""; tried = false } }
+      }
+    }
+
+    if msg != "" { Text { text: msg; color: red; style: small } }
+
+    if out != "" {
+      Column {
+        gap: 8
+        padding: 10
+        radius: 8 * corners
+        background: alpha(surface, 0.55)
+        border: 1
+        borderColor: alpha(accent, bad ? 0.5 : 0.25)
+        Row {
+          Text { text: bad ? "couldn't encrypt" : "armored ciphertext"; style: label; color: bad ? red : muted; weight: 1 }
+          if !bad { Text { text: "tap to copy"; style: small; color: muted } }
+        }
+        Text { text: out; font: mono; style: small; color: bad ? red : foreground; onTap: { copy(out) } }
+        if !bad {
+          Row {
+            Text { text: "${len(out)} characters; only the private key can read it."; style: small; color: muted; weight: 1 }
+            Text { text: "copy"; color: accent; onTap: { copy(out) } }
+          }
+        }
+      }
+    }
+
+    // age's own words, below the ciphertext and never inside it.
+    if tried && note != "" {
+      Text { text: note; style: small; color: out == "" ? red : muted }
+    }
+    if tried && out == "" && note == "" {
+      Text { text: "age wrote nothing back; tap encrypt again"; style: small; color: red }
+    }
+  }
+}
